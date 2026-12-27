@@ -46,7 +46,12 @@ from src.simulator import (
 )
 from src.stockout import compute_stockout_risks, summarize_hospital_shortages
 from ui.charts import build_consumption_trend_chart, build_days_of_cover_chart
-from ui.demo_presets import DEMO_PRESETS, DEMO_PRESET_MAP, style_status_columns
+from ui.demo_presets import (
+    DEMO_PRESETS,
+    apply_expired_batch_demo_preview,
+    build_demo_presets,
+    style_status_columns,
+)
 
 st.set_page_config(
     page_title="MediSentinel AI — Supply Intelligence",
@@ -124,6 +129,33 @@ def _render_predictive_intelligence(
     medicines_df = fetch_table_df("medicines", DEFAULT_DB_PATH)
     batches_df = fetch_table_df("inventory_batches", DEFAULT_DB_PATH)
     consumption_df = fetch_table_df("daily_consumption", DEFAULT_DB_PATH)
+
+    demo_expired_preview = st.checkbox(
+        "Simulate Expired-Batch Demo Preview (in-memory only; does not modify SQLite)",
+        value=False,
+        key="demo_expired_batch_preview",
+        help=(
+            "If the loaded dataset has no already-expired batch on the selected simulation date, "
+            "adds a temporary in-memory expired batch (BAT-DEMO-EXP) so FEFO exclusion and "
+            "EXPIRED status badges can be demonstrated without altering medisentinel.db."
+        ),
+    )
+    if demo_expired_preview:
+        batches_df, injected_batch_id = apply_expired_batch_demo_preview(
+            batches_df=batches_df,
+            simulation_date=sim_date,
+        )
+        if injected_batch_id is not None:
+            st.info(
+                f"**In-Memory Demo Preview Active:** Added temporary expired batch `{injected_batch_id}` "
+                "(50 units, expired 2 days before simulation date). It is excluded from usable stock and "
+                "flagged `EXPIRED` below. Original SQLite data is unchanged."
+            )
+        else:
+            st.info(
+                "**In-Memory Demo Preview Active:** The current dataset already contains at least one "
+                "expired batch on the selected simulation date. No synthetic preview batch was added."
+            )
 
     forecasts_df = compute_demand_forecasts(
         consumption_df=consumption_df,
@@ -538,10 +570,18 @@ def _render_crisis_simulation(
     if "active_demo_preset" not in st.session_state:
         st.session_state["active_demo_preset"] = DEMO_PRESETS[0].name
 
-    # Predefined Demo Scenario Presets (Phase 5)
+    # Predefined Demo Scenario Presets (Phase 5) resolved dynamically from current data
+    active_presets = build_demo_presets(
+        batches_df=batches_df,
+        medicines_df=medicines_df,
+        hospitals_df=hospitals_df,
+        simulation_date=sim_date,
+    )
+    active_preset_map = {p.name: p for p in active_presets}
+
     st.subheader("Demo Scenario Presets")
     p_col1, p_col2, p_col3 = st.columns([3, 1.2, 1.2])
-    preset_names = [p.name for p in DEMO_PRESETS]
+    preset_names = [p.name for p in active_presets]
     with p_col1:
         selected_preset_name = st.selectbox(
             "Choose a Predefined Demo Scenario",
@@ -551,12 +591,12 @@ def _render_crisis_simulation(
             else 0,
             key="demo_preset_select",
         )
-        st.caption(DEMO_PRESET_MAP[selected_preset_name].description)
+        st.caption(active_preset_map[selected_preset_name].description)
     with p_col2:
         st.write("")
         st.write("")
         if st.button("Load & Run Preset", type="primary", width="stretch"):
-            chosen_preset = DEMO_PRESET_MAP[selected_preset_name]
+            chosen_preset = active_preset_map[selected_preset_name]
             _apply_crisis_scenario_to_state(chosen_preset.scenario, chosen_preset.name)
             st.rerun()
     with p_col3:
